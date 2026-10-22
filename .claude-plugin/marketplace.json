@@ -25,6 +25,22 @@
       ]
     },
     {
+      "name": "browser-cdp",
+      "source": "./skills/browser-cdp",
+      "description": "Connect to local Chrome via CDP (DevToolsActivePort) and execute web automation tasks using /browser.",
+      "version": "0.1.0",
+      "author": {
+        "name": "liuxj"
+      },
+      "category": "utility",
+      "tags": [
+        "browser",
+        "cdp",
+        "chrome",
+        "automation"
+      ]
+    },
+    {
       "name": "chatgpt-image-generator",
       "source": "./skills/chatgpt-image-generator",
       "description": "Automates the end-to-end workflow of generating images, logos, UI assets, and illustrations using ChatGPT (DALL-E) via the browser subagent. Use this skill whenever the user asks to use ChatGPT to design, generate, or download images, icons, or visual concepts.",

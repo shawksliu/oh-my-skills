@@ -221,6 +221,20 @@
         "visualization",
         "browser-automation"
       ]
+    },
+    "browser-cdp": {
+      "type": "owned",
+      "displayName": "Browser CDP",
+      "description": "Connect to local Chrome via CDP (DevToolsActivePort) and execute web automation tasks using /browser.",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "utility",
+      "tags": [
+        "browser",
+        "cdp",
+        "chrome",
+        "automation"
+      ]
     }
   }
 }
