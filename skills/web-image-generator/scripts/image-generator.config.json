@@ -1,0 +1,12 @@
+{
+  "platform": "gemini",
+  "browser": "chrome",
+  "headless": {
+    "gemini": true,
+    "chatgpt": false
+  },
+  "profiles": {
+    "gemini": "./.profiles",
+    "chatgpt": "./.profiles"
+  }
+}

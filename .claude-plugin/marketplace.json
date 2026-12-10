@@ -185,6 +185,23 @@
       ]
     },
     {
+      "name": "live2d-rigging-workflow",
+      "source": "./skills/live2d-rigging-workflow",
+      "description": "Model-agnostic, human-in-the-loop runbook for designing Live2D transparent RGBA decomposition sprite sheets, auditing rigging-readiness before slicing, and building interactive layered WebGL2 Live2D animations with stencil masking, 2-bone IK, spring physics, and close-up visual QA. Use when the user asks to design Live2D parts sheet prompts, audit or slice transparent sprite sheets, build 2.5D layered HTML/WebGL2 Live2D animations, or troubleshoot joint seams, Z-order occlusion, and mechanical/rigging alignment issues.",
+      "version": "0.1.0",
+      "author": {
+        "name": "liuxj"
+      },
+      "category": "design",
+      "tags": [
+        "live2d",
+        "rigging",
+        "sprite-sheet",
+        "webgl",
+        "animation"
+      ]
+    },
+    {
       "name": "manage-skill-repository",
       "source": "./skills/manage-skill-repository",
       "description": "Create, import, update, validate, and publish Agent Skills in a shared GitHub repository compatible with npx skills add, Claude Code marketplaces, and Codex. Use when adding an owned skill, registering a collected third-party skill, editing catalog metadata, regenerating plugin manifests, checking repository structure, or preparing a skills release.",
@@ -261,6 +278,23 @@
         "verification",
         "ui",
         "testing"
+      ]
+    },
+    {
+      "name": "web-image-generator",
+      "source": "./skills/web-image-generator",
+      "description": "用于明确指定 Gemini 或 ChatGPT 网页生图的请求，或显式调用 $web-image-generator 时。可上传参考附件、生成图片和按对话 ID 续图。",
+      "version": "0.1.0",
+      "author": {
+        "name": "liuxj"
+      },
+      "category": "design",
+      "tags": [
+        "image-generation",
+        "gemini",
+        "chatgpt",
+        "playwright",
+        "browser-automation"
       ]
     }
   ]

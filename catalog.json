@@ -235,6 +235,36 @@
         "chrome",
         "automation"
       ]
+    },
+    "web-image-generator": {
+      "type": "owned",
+      "displayName": "网页生图（Gemini / ChatGPT）",
+      "description": "用于明确指定 Gemini 或 ChatGPT 网页生图的请求，或显式调用 $web-image-generator 时。可上传参考附件、生成图片和按对话 ID 续图。",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "design",
+      "tags": [
+        "image-generation",
+        "gemini",
+        "chatgpt",
+        "playwright",
+        "browser-automation"
+      ]
+    },
+    "live2d-rigging-workflow": {
+      "type": "owned",
+      "displayName": "Live2D 拆解图与 2.5D 动画工作流",
+      "description": "Model-agnostic, human-in-the-loop runbook for designing Live2D transparent RGBA decomposition sprite sheets, auditing rigging-readiness before slicing, and building interactive layered WebGL2 Live2D animations with stencil masking, 2-bone IK, spring physics, and close-up visual QA. Use when the user asks to design Live2D parts sheet prompts, audit or slice transparent sprite sheets, build 2.5D layered HTML/WebGL2 Live2D animations, or troubleshoot joint seams, Z-order occlusion, and mechanical/rigging alignment issues.",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "design",
+      "tags": [
+        "live2d",
+        "rigging",
+        "sprite-sheet",
+        "webgl",
+        "animation"
+      ]
     }
   }
 }
