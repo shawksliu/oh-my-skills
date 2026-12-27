@@ -1,4 +1,4 @@
 interface:
   display_name: "通用图片理解"
-  short_description: "通过可配置多模态模型识别、描述并分析本地或网络图片"
-  default_prompt: "Use $image-understanding to inspect this image and answer my question in Chinese."
+  short_description: "高精度多模态识图：支持 UI 拆解、OCR、多图对比、局部裁切精读与容错重试"
+  default_prompt: "Use $image-understanding with the appropriate --mode (and --crop zoom-in if needed) to inspect this image and answer my question in Chinese."
