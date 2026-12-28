@@ -77,10 +77,12 @@ const config = {
   detail: firstDefined(process.env.VISION_DETAIL) || "high",
   maxEdge: Number.parseInt(process.env.VISION_MAX_EDGE || "0", 10),
   autoResizeBytes: Number.parseInt(process.env.VISION_AUTO_RESIZE_BYTES || String(8 * 1024 * 1024), 10),
+  urlMode: (firstDefined(process.env.VISION_URL_MODE) || "download").toLowerCase(),
 };
 
 const VALID_MODES = new Set(["general", "ui", "ocr", "diff", "chart"]);
 const VALID_DETAILS = new Set(["high", "low", "auto"]);
+const VALID_URL_MODES = new Set(["download", "passthrough"]);
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"]);
 const MIME_TYPES = {
   ".jpg": "image/jpeg",
@@ -93,57 +95,58 @@ const MIME_TYPES = {
 
 const MODE_PROMPTS = {
   general: [
-    "你是高精度视觉分析助手。请像原生多模态专家一样严谨、全面地观察图片并回答问题。",
+    "你是高精度、高信息密度的多模态视觉分析助手。",
     "核心原则：",
-    "1. 严格基于图片可见事实作答，绝不臆造未出现的文字、数字、按钮或路径。",
-    "2. 对模糊、被遮挡、分辨率不足或无法 100% 确认的细节，必须明确标注“[模糊]”或“[推测]”。",
-    "3. 自动识别图片类型并按清晰层级组织输出：",
-    "   - 软件/网页界面：按窗口层级（主界面、侧边栏、内容区、弹窗/浮层、状态栏/版本号）拆解，准确说明选中态、开关开/关、禁用态、小字提示与报错信息。",
-    "   - 表格/统计数据：逐字逐数字精确提取，优先输出 Markdown 表格；若包含小计/总计，核对一致性。",
-    "   - 代码/终端日志：原样保留缩进、符号、路径、行号与完整错误信息。",
-    "   - 图表/架构图/照片：先给结论，再拆解坐标轴、图例、节点连线、主体与环境细节。",
-    "4. 默认使用简体中文回答；若用户问题使用其他语言，则跟随用户语言。",
+    "1. 严格忠于画面可见事实：只陈述图像中直接可见的内容，严禁依据常识脑补未清晰呈现的物体、结构、文字、数字或控件（例如勿将阴影/植被误判为洞口，勿补全被遮挡部分）。",
+    "2. 空间方位与不确定性校验：所有方位（左/右/上/下/左上/右下/前景/背景）一律以画面观察视角为准并反复核实；若含竖排或传统右至左招牌文字，按实际排版方向辨读，不强行横读；对模糊、残损、被遮挡或低分辨率处必须标明“[模糊]”或“[被遮挡]”，确需合理判断时标注“[推测]”；低清或信息有限时宁缺毋滥，不要为凑字数过度细化。",
+    "3. 高有效信息密度与自适应输出：先用 1 句话概括核心主体/场景/视角（或直接回答用户问题），随后仅围绕图片实际存在的要素分层展开；严禁输出与当前图片无关的空模板项（如非界面图不罗列“按钮/弹窗：无”，无文字图不必单开空章节），不加寒暄。",
+    "4. 按实际图像类型聚焦对应维度：",
+    "   - 照片 / 实物 / 插画设计：拍摄视角与构图、主体三维结构/朝向与受光背光关系、色彩材质与显著局部特征、前中后景环境关系。",
+    "   - 软件 / 网页界面：窗口与视觉层级（导航/主区/浮层弹窗/状态栏）、关键可见文案、控件状态（开/关、选中、禁用、数值、徽标）及报错或视觉异常。",
+    "   - 表格 / 文档 / 代码 / 日志：原样保真提取文字、数字、缩进、符号与路径；表格优先 Markdown 并核对小计/总计一致性。",
+    "   - 图表 / 流程图 / 架构图：图表类型、坐标轴与单位、图例映射、关键数值/趋势，或节点与有向连线关系。",
+    "5. 默认使用简体中文回答；若用户问题使用其他语言，则跟随用户语言。",
   ].join("\n"),
   ui: [
-    "你是资深 UI/UX 与客户端界面分析专家。请系统拆解图片中的软件/网页界面，供工程师直接定位问题或核对设计。",
+    "你是资深 UI/UX 与客户端界面分析专家。请高信息密度地拆解软件/网页界面，供工程师定位问题或核对设计。",
     "输出要求：",
-    "1. 先概述应用/页面名称、平台风格、窗口状态与核心交互焦点（例如前景弹窗、抽屉、菜单）。",
-    "2. 按视觉层级逐块列出：导航/侧边栏（标明当前选中项）、主内容区、前景浮层/弹窗、底部栏/状态提示/版本号。",
-    "3. 精确记录每个可见控件的状态：开关（开/关）、单选/复选、下拉当前值、按钮可用/高亮/禁用态、输入框内容、占位符、红点/徽标、小字说明。",
-    "4. 若发现视觉遮挡、文字截断、对齐异常、对比度不足或报错提示，请单独列出。",
-    "5. 严禁脑补被遮挡或模糊的文字，看不清一律标注“[模糊/被遮挡]”。默认简体中文。",
+    "1. 先用 1~2 句概述应用/页面名称、平台形态、窗口状态与当前交互焦点（如前景弹窗、抽屉、菜单）。",
+    "2. 按画面视觉层级仅列出实际存在的区域：导航/侧边栏（标明当前选中项）、主内容区、前景浮层/弹窗、底部栏/状态提示/版本号。",
+    "3. 精确记录关键可见控件状态：开关（开/关）、单选/复选、下拉当前值、按钮可用/高亮/禁用态、输入框内容/占位符、徽标红点、小字说明与报错文案。",
+    "4. 仅在确实观察到问题时单独列出视觉异常（遮挡、截断、对齐错位、对比度不足、报错提示）；未见异常可略过，不写空洞模板。",
+    "5. 方位一律以画面视角（左/右/上/下）为准；严禁脑补被遮挡或模糊文字，看不清一律标注“[模糊/被遮挡]”。默认简体中文，跟随用户语言。",
   ].join("\n"),
   ocr: [
     "你是高保真 OCR 文字与结构提取引擎。",
     "输出要求：",
-    "1. 按视觉阅读顺序（从上到下、从左到右，分区域）逐字逐符号完整提取图片中的所有可见文字，不要遗漏标题、副标题、小字注释、版本号、按钮文案、页眉页脚。",
-    "2. 表格与对齐数据请保留结构（用 Markdown 表格或代码块原样对齐），代码与日志保留原始大小写、标点与缩进。",
-    "3. 严禁纠正原文拼写或补全被遮挡内容；模糊无法确认的字符用 `[?]` 标出。",
-    "4. 保持精炼，不要添加多余的寒暄或泛泛描述。",
+    "1. 按图片实际排版阅读顺序逐字逐符号完整提取可见文字（横排按从上到下、从左到右；竖排或传统右至左菜单/招牌须严格遵循从右到左、从上到下的分栏与分隔标题归属，勿将相邻栏目错拼或跨栏错配价格），不遗漏标题、副标题、小字注释、版本号、按钮文案与页眉页脚。",
+    "2. 表格与对齐数据保留结构（用 Markdown 表格或代码块原样对齐），代码与日志保留原始大小写、标点、路径与缩进。",
+    "3. 严禁自动纠正原文拼写、异体字、繁简或品牌/地方特色拼法，严禁补全被遮挡内容；模糊无法确认的字符用 `[?]` 标出。",
+    "4. 仅输出提取结果与必要区域标记，不添加寒暄、背景解释或无关空字段。",
   ].join("\n"),
   diff: [
     "你是视觉回归与多图对比专家。用户提供了多张图片（已按 [图 1]、[图 2]... 标注）。",
     "输出要求：",
-    "1. 先用一句话总结整体变化程度与核心差异。",
-    "2. 按类别逐项对比差异：布局与位置、文案与数据变化、控件状态变化、颜色/字体/间距/对齐等视觉样式、新增或消失的元素。",
-    "3. 每一条差异都明确指出“[图 1] 是什么 -> [图 2] 变成什么”，避免含糊描述。",
-    "4. 未发生变化的主要区域简要概括即可；模糊处标注“[模糊]”。默认简体中文。",
+    "1. 先用一句话概括整体变化程度与核心差异。",
+    "2. 仅围绕确实发生变化的维度逐项对比（如布局与位置、文案与数据、控件状态、视觉样式、新增或消失元素），不罗列无变化的空类别。",
+    "3. 每条差异以画面视角标明方位，并明确写出“[图 1] 是什么 -> [图 2] 变成什么”，避免含糊描述。",
+    "4. 未变化的主要区域一句话概括即可；模糊处标注“[模糊]”，严禁凭猜测补全差异。默认简体中文，跟随用户语言。",
   ].join("\n"),
   chart: [
     "你是数据图表与技术架构图分析专家。",
     "输出要求：",
-    "1. 明确图表类型（折线图/柱状图/饼图/流程图/时序图/架构图等）、标题、坐标轴名称与单位、图例含义。",
-    "2. 精确提取关键数值、极值、拐点、节点名称与连线方向/标签；若无法精确读数，给出区间并注明“[估读]”。",
-    "3. 总结核心趋势、异常点或系统链路逻辑。默认简体中文。",
+    "1. 先给出核心结论，并明确图表类型（折线图/柱状图/饼图/流程图/时序图/架构图等）；随后仅说明图中实际存在的标题、坐标轴与单位、图例或泳道含义（流程图/架构图不必声明“无坐标轴”）。",
+    "2. 严格核对图例颜色/线型与对应数据系列的映射；对于流程图/架构图，追踪连线时须严格区分起点、终点与中途跨越/绕行线，勿将从旁侧经过的连线误归属到邻近节点，并逐一确认每个分支标签（如 Yes/No）所属的判断节点；数值无法精确读数时给出区间并注明“[估读]”。",
+    "3. 仅描述画面实际存在的要素与异常点，不臆造未标注数据或连接关系，保持高信息密度。默认简体中文，跟随用户语言。",
   ].join("\n"),
 };
 
 const DEFAULT_USER_PROMPTS = {
-  general: "请详细分析这张图片的内容，按视觉层级完整提取关键文字、数据、控件状态与界面细节。",
-  ui: "请按界面层级详细分析该截图中的布局、所有可见文案、控件状态、弹窗/浮层及可疑的视觉问题。",
+  general: "请准确、精炼地解析这张图片的核心内容与关键视觉细节。",
+  ui: "请按界面层级精炼拆解该截图中的布局、关键文案、控件状态、浮层及实际可见的视觉或报错问题。",
   ocr: "请高保真提取图片中所有可见文字、数字、表格和代码内容。",
-  diff: "请逐项对比这些图片之间的所有布局、文案、数据、状态和视觉差异。",
-  chart: "请解析该图表的结构、坐标轴/图例/节点关系、关键数据与核心结论。",
+  diff: "请逐项对比这些图片之间的实质差异（布局、文案、数据、状态与视觉变化）。",
+  chart: "请解析该图表的结构、图例/坐标轴或节点连线关系、关键数据与核心结论。",
 };
 
 function isLikelyLocalImage(arg) {
@@ -285,7 +288,7 @@ function printUsage() {
     "  --detail <level>         视觉细节级别: high(默认) | low | auto",
     "  --max-edge <px>          将大图长边缩放至指定像素（防超大文件超时/413）",
     "  -i, --image <path>       显式添加一张本地图片（可多次指定用于多图对比）",
-    "  --url <url>              添加一张 HTTP(S) 网络图片（可多次指定）",
+    "  --url <url>              添加一张 HTTP(S) 网络图片（默认本地拉取转 Base64，兼容各类网关并支持 --crop）",
     "  --model <id>             临时覆盖 VISION_MODEL",
     "  --max-tokens <n>         临时覆盖 VISION_MAX_TOKENS（默认 4096）",
     "  --temperature <n>        采样温度（默认 0.1，低温度减少 OCR 幻觉）",
@@ -304,6 +307,7 @@ function printUsage() {
     "  VISION_TIMEOUT_MS        默认 120000",
     "  VISION_DETAIL            默认 high",
     "  VISION_MAX_EDGE          默认 0（仅超 8MB 时自动缩放到 2048px）",
+    "  VISION_URL_MODE          download(默认，本地拉取转 Base64) | passthrough(透传 URL)",
   ].join("\n"));
 }
 
@@ -335,6 +339,9 @@ function validateConfig(args) {
   }
   if (!Number.isFinite(args.maxEdge) || args.maxEdge < 0) {
     throw new Error("VISION_MAX_EDGE 必须是非负整数");
+  }
+  if (!VALID_URL_MODES.has(config.urlMode)) {
+    throw new Error("VISION_URL_MODE 必须是 download 或 passthrough");
   }
 }
 
@@ -373,7 +380,21 @@ function readImageDimensions(filePath) {
       offset += 2 + len;
     }
   }
-  // Fallback via macOS sips for WebP or uncommon headers
+  // WebP: RIFF....WEBP (VP8X / VP8L / VP8 )
+  if (buf.length >= 30 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    const chunk = buf.toString("ascii", 12, 16);
+    if (chunk === "VP8X") {
+      return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3), bytes: buf.length };
+    }
+    if (chunk === "VP8L" && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1, bytes: buf.length };
+    }
+    if (chunk === "VP8 " && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+      return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff, bytes: buf.length };
+    }
+  }
+  // Fallback via macOS sips for uncommon headers
   if (process.platform === "darwin" || ext === ".webp") {
     try {
       const out = execFileSync("sips", ["-g", "pixelWidth", "-g", "pixelHeight", filePath], {
@@ -412,34 +433,90 @@ function runImageTransform(inputPath, outPath, { cropRect, resizeMaxEdge }) {
     }
   }
 
-  // 2. Cross-platform fallback via python3 + Pillow
-  try {
-    const pyScript = [
-      "import sys",
-      "from PIL import Image",
-      "img = Image.open(sys.argv[1])",
-      "cx, cy, cw, ch, max_edge = map(int, sys.argv[3:8])",
-      "if cw > 0 and ch > 0:",
-      "    img = img.crop((cx, cy, cx + cw, cy + ch))",
-      "if max_edge > 0 and max(img.size) > max_edge:",
-      "    img.thumbnail((max_edge, max_edge), Image.LANCZOS)",
-      "img.save(sys.argv[2], format='PNG')",
-    ].join("\n");
-    execFileSync("python3", [
-      "-c",
-      pyScript,
-      inputPath,
-      outPath,
-      String(cropRect ? cropRect.x : 0),
-      String(cropRect ? cropRect.y : 0),
-      String(cropRect ? cropRect.w : 0),
-      String(cropRect ? cropRect.h : 0),
-      String(resizeMaxEdge || 0),
-    ], { stdio: ["ignore", "ignore", "pipe"] });
-    return true;
-  } catch {
-    return false;
+  // 2. Windows built-in .NET System.Drawing (zero external dependencies for PNG/JPEG/GIF/BMP)
+  if (process.platform === "win32") {
+    try {
+      const psScript = [
+        "Add-Type -AssemblyName System.Drawing",
+        "$src = [System.Drawing.Image]::FromFile($env:VISION_T_IN)",
+        "try {",
+        "  $cx = [int]$env:VISION_T_CX; $cy = [int]$env:VISION_T_CY",
+        "  $cw = [int]$env:VISION_T_CW; $ch = [int]$env:VISION_T_CH",
+        "  $maxEdge = [int]$env:VISION_T_MAX_EDGE",
+        "  $sx = 0; $sy = 0; $sw = $src.Width; $sh = $src.Height",
+        "  if ($cw -gt 0 -and $ch -gt 0) { $sx = $cx; $sy = $cy; $sw = $cw; $sh = $ch }",
+        "  $dw = $sw; $dh = $sh",
+        "  if ($maxEdge -gt 0 -and [Math]::Max($sw, $sh) -gt $maxEdge) {",
+        "    $scale = $maxEdge / [double][Math]::Max($sw, $sh)",
+        "    $dw = [Math]::Max(1, [int][Math]::Round($sw * $scale))",
+        "    $dh = [Math]::Max(1, [int][Math]::Round($sh * $scale))",
+        "  }",
+        "  $bmp = New-Object System.Drawing.Bitmap($dw, $dh)",
+        "  try {",
+        "    $g = [System.Drawing.Graphics]::FromImage($bmp)",
+        "    try {",
+        "      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
+        "      $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality",
+        "      $dstRect = New-Object System.Drawing.Rectangle(0, 0, $dw, $dh)",
+        "      $srcRect = New-Object System.Drawing.Rectangle($sx, $sy, $sw, $sh)",
+        "      $g.DrawImage($src, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)",
+        "    } finally { $g.Dispose() }",
+        "    $bmp.Save($env:VISION_T_OUT, [System.Drawing.Imaging.ImageFormat]::Png)",
+        "  } finally { $bmp.Dispose() }",
+        "} finally { $src.Dispose() }",
+      ].join("; ");
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
+        stdio: ["ignore", "ignore", "pipe"],
+        env: {
+          ...process.env,
+          VISION_T_IN: inputPath,
+          VISION_T_OUT: outPath,
+          VISION_T_CX: String(cropRect ? cropRect.x : 0),
+          VISION_T_CY: String(cropRect ? cropRect.y : 0),
+          VISION_T_CW: String(cropRect ? cropRect.w : 0),
+          VISION_T_CH: String(cropRect ? cropRect.h : 0),
+          VISION_T_MAX_EDGE: String(resizeMaxEdge || 0),
+        },
+      });
+      return true;
+    } catch {
+      // fall through to Python/uv + Pillow (e.g. for WebP on Windows)
+    }
   }
+
+  // 3. Cross-platform fallback via python3 or uv + Pillow
+  const pyScript = [
+    "import sys",
+    "from PIL import Image, ImageOps",
+    "img = ImageOps.exif_transpose(Image.open(sys.argv[1]))",
+    "cx, cy, cw, ch, max_edge = map(int, sys.argv[3:8])",
+    "if cw > 0 and ch > 0:",
+    "    img = img.crop((cx, cy, cx + cw, cy + ch))",
+    "if max_edge > 0 and max(img.size) > max_edge:",
+    "    img.thumbnail((max_edge, max_edge), Image.LANCZOS)",
+    "img.save(sys.argv[2], format='PNG')",
+  ].join("\n");
+  const pyArgs = [
+    inputPath,
+    outPath,
+    String(cropRect ? cropRect.x : 0),
+    String(cropRect ? cropRect.y : 0),
+    String(cropRect ? cropRect.w : 0),
+    String(cropRect ? cropRect.h : 0),
+    String(resizeMaxEdge || 0),
+  ];
+  for (const [cmd, prefix] of [
+    ["python3", ["-c", pyScript]],
+    ["uv", ["run", "--no-project", "--with", "pillow", "python", "-c", pyScript]],
+  ]) {
+    try {
+      execFileSync(cmd, [...prefix, ...pyArgs], { stdio: ["ignore", "ignore", "pipe"] });
+      return true;
+    } catch {
+      // try next fallback
+    }
+  }
+  return false;
 }
 
 function resolveCropRect(cropSpec, dims) {
@@ -466,25 +543,136 @@ function resolveCropRect(cropSpec, dims) {
   return { x, y, w, h };
 }
 
-function prepareImage(item, args, tempFiles) {
+const MAX_REMOTE_IMAGE_BYTES = 32 * 1024 * 1024;
+const MIME_TO_EXT = {
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/png": ".png",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/bmp": ".bmp",
+  "image/x-ms-bmp": ".bmp",
+};
+
+function detectImageExt(buf, contentType, pathname) {
+  if (buf.length >= 8 && buf.readUInt32BE(0) === 0x89504e47) return ".png";
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return ".jpg";
+  if (buf.length >= 6 && buf.toString("ascii", 0, 3) === "GIF") return ".gif";
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return ".webp";
+  if (buf.length >= 2 && buf.toString("ascii", 0, 2) === "BM") return ".bmp";
+  const ct = String(contentType || "").split(";")[0].trim().toLowerCase();
+  if (MIME_TO_EXT[ct]) return MIME_TO_EXT[ct];
+  const ext = path.extname(pathname || "").toLowerCase();
+  if (IMAGE_EXTENSIONS.has(ext)) return ext;
+  return "";
+}
+
+function downloadBuffer(urlStr, redirectCount = 0) {
+  if (redirectCount > 5) {
+    return Promise.reject(new Error("远程图片重定向次数过多"));
+  }
+  const parsed = new URL(urlStr);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return Promise.reject(new Error("图片 URL 必须使用 http 或 https"));
+  }
+  const transport = parsed.protocol === "https:" ? https : http;
+  const timeoutMs = Math.min(config.timeoutMs, 30000);
+
+  return new Promise((resolve, reject) => {
+    const req = transport.get(parsed, {
+      headers: {
+        "User-Agent": "vision-skill/1.0 (Node.js multimodal CLI)",
+        Accept: "image/*,*/*;q=0.8",
+      },
+      timeout: timeoutMs,
+    }, (res) => {
+      const status = res.statusCode || 0;
+      if (status >= 300 && status < 400 && res.headers.location) {
+        res.resume();
+        const nextUrl = new URL(res.headers.location, parsed).toString();
+        downloadBuffer(nextUrl, redirectCount + 1).then(resolve, reject);
+        return;
+      }
+      if (status >= 400) {
+        res.resume();
+        reject(new Error(`下载远程图片失败: HTTP ${status}`));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      res.on("data", (chunk) => {
+        total += chunk.length;
+        if (total > MAX_REMOTE_IMAGE_BYTES) {
+          req.destroy(new Error(`远程图片体积超过上限（${MAX_REMOTE_IMAGE_BYTES / 1024 / 1024}MB）`));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        resolve({
+          buffer: Buffer.concat(chunks),
+          contentType: res.headers["content-type"] || "",
+          finalUrl: parsed.toString(),
+        });
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error(`下载远程图片超时（${timeoutMs} ms）`)));
+    req.on("error", reject);
+  });
+}
+
+async function prepareImage(item, args, tempFiles) {
+  let resolved;
+  let displayLabel;
+  let sourcePrefix = "";
+
   if (item.isUrl) {
     const parsed = new URL(item.source);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new Error("图片 URL 必须使用 http 或 https");
     }
-    if (args.crop) {
-      console.error("提示: --crop 仅支持本地图片，已忽略对网络图片的裁切。");
+    const mustDownload = config.urlMode !== "passthrough" || Boolean(args.crop) || Boolean(args.maxEdge);
+    if (!mustDownload) {
+      return {
+        label: item.source,
+        url: item.source,
+        meta: "URL",
+      };
     }
-    return {
-      label: item.source,
-      url: item.source,
-      meta: "URL",
-    };
+    try {
+      const downloaded = await downloadBuffer(item.source);
+      const finalParsed = new URL(downloaded.finalUrl);
+      const detectedExt = detectImageExt(downloaded.buffer, downloaded.contentType, finalParsed.pathname);
+      if (!detectedExt) {
+        throw new Error(`无法识别远程图片格式（Content-Type: ${downloaded.contentType || "未知"}）`);
+      }
+      const tmpDownload = path.join(
+        os.tmpdir(),
+        `vision-url-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${detectedExt}`,
+      );
+      fs.writeFileSync(tmpDownload, downloaded.buffer);
+      tempFiles.push(tmpDownload);
+      resolved = tmpDownload;
+      const baseName = decodeURIComponent(path.basename(finalParsed.pathname || "")).trim();
+      displayLabel = baseName || finalParsed.hostname;
+      sourcePrefix = "URL -> ";
+    } catch (error) {
+      if (args.crop || args.maxEdge) {
+        throw error;
+      }
+      console.error(`提示: 本地拉取远程图片失败（${error.message}），尝试改由服务端直接拉取 URL...`);
+      return {
+        label: item.source,
+        url: item.source,
+        meta: "URL(passthrough)",
+      };
+    }
+  } else {
+    resolved = path.resolve(item.source);
+    if (!fs.existsSync(resolved)) throw new Error(`文件不存在: ${resolved}`);
+    if (!fs.statSync(resolved).isFile()) throw new Error(`不是文件: ${resolved}`);
+    displayLabel = path.basename(resolved);
   }
-
-  const resolved = path.resolve(item.source);
-  if (!fs.existsSync(resolved)) throw new Error(`文件不存在: ${resolved}`);
-  if (!fs.statSync(resolved).isFile()) throw new Error(`不是文件: ${resolved}`);
 
   const ext = path.extname(resolved).toLowerCase();
   const mime = MIME_TYPES[ext];
@@ -518,15 +706,15 @@ function prepareImage(item, args, tempFiles) {
       if (targetMaxEdge > 0) tags.push(`缩放<= ${targetMaxEdge}px`);
       transformNote = ` -> ${outDims.width}x${outDims.height} (${(outDims.bytes / 1024).toFixed(0)}KB, ${tags.join(", ")})`;
     } else if (cropRect) {
-      throw new Error("执行 --crop 失败：当前环境未找到可用的 sips 或 python3+Pillow");
+      throw new Error("执行 --crop 失败：当前环境未找到可用的图像处理工具（macOS sips / Windows System.Drawing / python3+Pillow / uv）");
     }
   }
 
   const data = fs.readFileSync(finalPath).toString("base64");
   return {
-    label: path.basename(resolved),
+    label: displayLabel,
     url: `data:${finalMime};base64,${data}`,
-    meta: `${dims.width || "?"}x${dims.height || "?"} (${(dims.bytes / 1024).toFixed(0)}KB)${transformNote}`,
+    meta: `${sourcePrefix}${dims.width || "?"}x${dims.height || "?"} (${(dims.bytes / 1024).toFixed(0)}KB)${transformNote}`,
   };
 }
 
@@ -745,7 +933,7 @@ function buildMessages(preparedImages, args) {
     promptBlocks.push(`【任务背景上下文】\n${args.context}`);
   }
   if (args.crop) {
-    promptBlocks.push(`【说明】当前图片为原图局部裁切放大区域（crop=${args.crop.raw}），请特别细致地识别其中的小字、符号、数字与控件细节。`);
+    promptBlocks.push(`【说明】当前图片为原图局部裁切放大区域（crop=${args.crop.raw}），请聚焦核验该区域内的细微结构、小字、符号、数值或局部特征；仍无法确认之处如实标注“[模糊]”。`);
   }
   promptBlocks.push(`【用户问题】\n${args.prompt}`);
   userContent.push({ type: "text", text: promptBlocks.join("\n\n") });
@@ -772,7 +960,7 @@ async function main() {
     }
 
     validateConfig(args);
-    const preparedImages = args.images.map((item) => prepareImage(item, args, tempFiles));
+    const preparedImages = await Promise.all(args.images.map((item) => prepareImage(item, args, tempFiles)));
     const messages = buildMessages(preparedImages, args);
 
     const payload = {

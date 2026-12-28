@@ -140,8 +140,8 @@
     {
       "name": "image-understanding",
       "source": "./skills/image-understanding",
-      "description": "Inspect, describe, OCR, compare, and analyze local image files or image URLs via a configurable multimodal vision model. Supports specialized modes (general, ui, ocr, diff, chart), multi-image comparison, context injection, and two-pass crop zoom-in inspection for fine details. Use when external vision is needed for PNG, JPEG, GIF, WebP, or BMP images; when built-in image reading is unavailable or insufficient; or when the user asks to inspect UI screenshots, OCR documents/code/logs, compare before/after images, or analyze charts and visual details.",
-      "version": "0.2.0",
+      "description": "Inspect, describe, OCR, compare, and analyze local image files or image URLs via any OpenAI-compatible multimodal vision model. Supports adaptive general visual analysis (photos, physical scenes, designs, mixed images) as well as specialized modes (ui, ocr, diff, chart), multi-image comparison, context injection, and two-pass crop zoom-in inspection for fine details. Use for PNG, JPEG, GIF, WebP, or BMP images whenever external vision is needed, built-in image reading is unavailable or insufficient, or structured visual analysis is required.",
+      "version": "0.3.0",
       "author": {
         "name": "liuxj"
       },
