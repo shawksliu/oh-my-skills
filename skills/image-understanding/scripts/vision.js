@@ -68,7 +68,7 @@ const config = {
   ),
   model: firstDefined(process.env.VISION_MODEL),
   fallbackModels: parseList(process.env.VISION_FALLBACK_MODELS),
-  maxTokens: Number.parseInt(process.env.VISION_MAX_TOKENS || "4096", 10),
+  maxTokens: Number.parseInt(process.env.VISION_MAX_TOKENS || "16384", 10),
   temperature: parseOptionalFloat(process.env.VISION_TEMPERATURE, 0.1),
   timeoutMs: Number.parseInt(process.env.VISION_TIMEOUT_MS || "120000", 10),
   maxRetries: Number.parseInt(process.env.VISION_MAX_RETRIES || "3", 10),
@@ -290,7 +290,7 @@ function printUsage() {
     "  -i, --image <path>       显式添加一张本地图片（可多次指定用于多图对比）",
     "  --url <url>              添加一张 HTTP(S) 网络图片（默认本地拉取转 Base64，兼容各类网关并支持 --crop）",
     "  --model <id>             临时覆盖 VISION_MODEL",
-    "  --max-tokens <n>         临时覆盖 VISION_MAX_TOKENS（默认 4096）",
+    "  --max-tokens <n>         临时覆盖 VISION_MAX_TOKENS（默认 16384）",
     "  --temperature <n>        采样温度（默认 0.1，低温度减少 OCR 幻觉）",
     "  --thinking / --no-thinking 显式开启或关闭模型思考模式",
     "  -v, --verbose            在 stderr 输出图片尺寸、耗时、模型与 token 统计",
@@ -299,7 +299,7 @@ function printUsage() {
     "环境变量:",
     "  VISION_API_KEY / VISION_BASE_URL / VISION_MODEL（必填）",
     "  VISION_FALLBACK_MODELS   逗号分隔的备用模型列表（主模型 429/5xx 时自动切换）",
-    "  VISION_MAX_TOKENS        默认 4096",
+    "  VISION_MAX_TOKENS        默认 16384（适配推理/思考型视觉模型；遇到低上限模型自动降级）",
     "  VISION_TEMPERATURE       默认 0.1",
     "  VISION_ENABLE_THINKING   true/false（默认对 ModelScope/DashScope 思考模型关闭）",
     "  VISION_MAX_RETRIES       默认 3（429/5xx 自动指数退避重试）",
@@ -345,9 +345,47 @@ function validateConfig(args) {
   }
 }
 
+function readJpegExifOrientation(buf) {
+  let offset = 2;
+  while (offset + 4 < buf.length) {
+    if (buf[offset] !== 0xff) { offset += 1; continue; }
+    const marker = buf[offset + 1];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2;
+      continue;
+    }
+    const len = buf.readUInt16BE(offset + 2);
+    if (len < 2) break;
+    if (marker === 0xe1 && offset + 12 < buf.length &&
+        buf.toString("ascii", offset + 4, offset + 10) === "Exif\0\0") {
+      const tiffStart = offset + 10;
+      if (tiffStart + 8 > buf.length) return 1;
+      const endian = buf.toString("ascii", tiffStart, tiffStart + 2);
+      const le = endian === "II";
+      if (!le && endian !== "MM") return 1;
+      const readU16 = (pos) => (le ? buf.readUInt16LE(pos) : buf.readUInt16BE(pos));
+      const readU32 = (pos) => (le ? buf.readUInt32LE(pos) : buf.readUInt32BE(pos));
+      if (readU16(tiffStart + 2) !== 0x002a) return 1;
+      const ifdOffset = tiffStart + readU32(tiffStart + 4);
+      if (ifdOffset + 2 > buf.length) return 1;
+      const count = readU16(ifdOffset);
+      for (let i = 0; i < count; i += 1) {
+        const entry = ifdOffset + 2 + i * 12;
+        if (entry + 12 > buf.length) break;
+        if (readU16(entry) === 0x0112) {
+          return readU16(entry + 8);
+        }
+      }
+      return 1;
+    }
+    offset += 2 + len;
+  }
+  return 1;
+}
+
 function readImageDimensions(filePath) {
   const buf = fs.readFileSync(filePath);
-  const ext = path.extname(filePath).toLowerCase();
 
   // PNG: 8-byte signature + IHDR chunk (width @ 16, height @ 20)
   if (buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47) {
@@ -361,8 +399,9 @@ function readImageDimensions(filePath) {
   if (buf.length >= 26 && buf.toString("ascii", 0, 2) === "BM") {
     return { width: Math.abs(buf.readInt32LE(18)), height: Math.abs(buf.readInt32LE(22)), bytes: buf.length };
   }
-  // JPEG: scan SOF markers
+  // JPEG: scan SOF markers (respecting EXIF orientation 5..8)
   if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    const orient = readJpegExifOrientation(buf);
     let offset = 2;
     while (offset + 9 < buf.length) {
       if (buf[offset] !== 0xff) { offset += 1; continue; }
@@ -374,7 +413,10 @@ function readImageDimensions(filePath) {
       const len = buf.readUInt16BE(offset + 2);
       if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
           (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
-        return { width: buf.readUInt16BE(offset + 7), height: buf.readUInt16BE(offset + 5), bytes: buf.length };
+        const rawW = buf.readUInt16BE(offset + 7);
+        const rawH = buf.readUInt16BE(offset + 5);
+        const swapped = orient >= 5 && orient <= 8;
+        return { width: swapped ? rawH : rawW, height: swapped ? rawW : rawH, bytes: buf.length };
       }
       if (len < 2) break;
       offset += 2 + len;
@@ -395,7 +437,7 @@ function readImageDimensions(filePath) {
     }
   }
   // Fallback via macOS sips for uncommon headers
-  if (process.platform === "darwin" || ext === ".webp") {
+  if (process.platform === "darwin") {
     try {
       const out = execFileSync("sips", ["-g", "pixelWidth", "-g", "pixelHeight", filePath], {
         encoding: "utf8",
@@ -413,85 +455,202 @@ function readImageDimensions(filePath) {
   return { width: 0, height: 0, bytes: buf.length };
 }
 
+function isNonEmptyFile(filePath) {
+  try {
+    return fs.statSync(filePath).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function safeUnlink(filePath) {
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    // ignore
+  }
+}
+
 function runImageTransform(inputPath, outPath, { cropRect, resizeMaxEdge }) {
-  // 1. Prefer macOS built-in sips (zero external dependencies)
+  const transformEnv = {
+    ...process.env,
+    VISION_T_IN: inputPath,
+    VISION_T_OUT: outPath,
+    VISION_T_CX: String(cropRect ? cropRect.x : 0),
+    VISION_T_CY: String(cropRect ? cropRect.y : 0),
+    VISION_T_CW: String(cropRect ? cropRect.w : 0),
+    VISION_T_CH: String(cropRect ? cropRect.h : 0),
+    VISION_T_MAX_EDGE: String(resizeMaxEdge || 0),
+  };
+
+  // 1. macOS built-in CoreGraphics / ImageIO via JXA (zero external deps, headless-safe,
+  //    exact pixel cropping including x=0 / y=0 where `sips --cropOffset` has known bugs)
   if (process.platform === "darwin") {
     try {
-      const args = [];
-      if (cropRect) {
-        args.push("--cropOffset", String(cropRect.y), String(cropRect.x));
-        args.push("--cropToHeightWidth", String(cropRect.h), String(cropRect.w));
-      }
-      if (resizeMaxEdge > 0) {
-        args.push("-Z", String(resizeMaxEdge));
-      }
-      args.push("-s", "format", "png", inputPath, "--out", outPath);
-      execFileSync("sips", args, { stdio: ["ignore", "ignore", "pipe"] });
-      return true;
+      const jxaScript = [
+        'ObjC.import("Foundation");',
+        'ObjC.import("CoreGraphics");',
+        'ObjC.import("ImageIO");',
+        "const env = $.NSProcessInfo.processInfo.environment;",
+        'const inPath = ObjC.unwrap(env.objectForKey("VISION_T_IN"));',
+        'const outPath = ObjC.unwrap(env.objectForKey("VISION_T_OUT"));',
+        'const cx = parseInt(ObjC.unwrap(env.objectForKey("VISION_T_CX")), 10) || 0;',
+        'const cy = parseInt(ObjC.unwrap(env.objectForKey("VISION_T_CY")), 10) || 0;',
+        'const cw = parseInt(ObjC.unwrap(env.objectForKey("VISION_T_CW")), 10) || 0;',
+        'const ch = parseInt(ObjC.unwrap(env.objectForKey("VISION_T_CH")), 10) || 0;',
+        'const maxEdge = parseInt(ObjC.unwrap(env.objectForKey("VISION_T_MAX_EDGE")), 10) || 0;',
+        "const srcUrl = $.NSURL.fileURLWithPath(inPath);",
+        "const imgSrc = $.CGImageSourceCreateWithURL(srcUrl, $());",
+        'if (!imgSrc) throw new Error("CGImageSourceCreateWithURL failed");',
+        "let cgImg = $.CGImageSourceCreateImageAtIndex(imgSrc, 0, $());",
+        'if (!cgImg) throw new Error("CGImageSourceCreateImageAtIndex failed");',
+        "const propsRef = $.CGImageSourceCopyPropertiesAtIndex(imgSrc, 0, $());",
+        "let orient = 1;",
+        "if (propsRef) {",
+        "  const props = ObjC.castRefToObject(propsRef);",
+        '  let o = props.objectForKey("Orientation");',
+        "  if (!o) {",
+        '    const tiff = props.objectForKey("{TIFF}");',
+        '    if (tiff) o = tiff.objectForKey("Orientation");',
+        "  }",
+        "  if (o) orient = parseInt(ObjC.unwrap(o), 10) || 1;",
+        "}",
+        "if (orient > 1 && orient <= 8) {",
+        '  ObjC.import("CoreImage");',
+        "  const ci = $.CIImage.imageWithCGImage(cgImg).imageByApplyingOrientation(orient);",
+        "  const ctx = $.CIContext.contextWithOptions($());",
+        "  cgImg = ctx.createCGImageFromRect(ci, ci.extent);",
+        '  if (!cgImg) throw new Error("EXIF orientation transform failed");',
+        "}",
+        "const srcW = $.CGImageGetWidth(cgImg);",
+        "const srcH = $.CGImageGetHeight(cgImg);",
+        "if (cw > 0 && ch > 0) {",
+        "  const x = Math.max(0, Math.min(cx, srcW - 1));",
+        "  const y = Math.max(0, Math.min(cy, srcH - 1));",
+        "  const w = Math.max(1, Math.min(cw, srcW - x));",
+        "  const h = Math.max(1, Math.min(ch, srcH - y));",
+        "  cgImg = $.CGImageCreateWithImageInRect(cgImg, $.CGRectMake(x, y, w, h));",
+        '  if (!cgImg) throw new Error("CGImageCreateWithImageInRect failed");',
+        "}",
+        "let dstW = $.CGImageGetWidth(cgImg);",
+        "let dstH = $.CGImageGetHeight(cgImg);",
+        "if (maxEdge > 0 && Math.max(dstW, dstH) > maxEdge) {",
+        "  const scale = maxEdge / Math.max(dstW, dstH);",
+        "  dstW = Math.max(1, Math.round(dstW * scale));",
+        "  dstH = Math.max(1, Math.round(dstH * scale));",
+        "  const cs = $.CGColorSpaceCreateWithName($.kCGColorSpaceSRGB) || $.CGColorSpaceCreateDeviceRGB();",
+        "  const bmpCtx = $.CGBitmapContextCreate(null, dstW, dstH, 8, 0, cs, $.kCGImageAlphaPremultipliedLast);",
+        '  if (!bmpCtx) throw new Error("CGBitmapContextCreate failed");',
+        "  $.CGContextSetInterpolationQuality(bmpCtx, $.kCGInterpolationHigh);",
+        "  $.CGContextDrawImage(bmpCtx, $.CGRectMake(0, 0, dstW, dstH), cgImg);",
+        "  cgImg = $.CGBitmapContextCreateImage(bmpCtx);",
+        '  if (!cgImg) throw new Error("CGBitmapContextCreateImage failed");',
+        "}",
+        "const dstUrl = $.NSURL.fileURLWithPath(outPath);",
+        'const dest = $.CGImageDestinationCreateWithURL(dstUrl, $("public.png"), 1, $());',
+        'if (!dest) throw new Error("CGImageDestinationCreateWithURL failed");',
+        "$.CGImageDestinationAddImage(dest, cgImg, $());",
+        'if (!$.CGImageDestinationFinalize(dest)) throw new Error("CGImageDestinationFinalize failed");',
+      ].join("\n");
+      execFileSync("osascript", ["-l", "JavaScript", "-e", jxaScript], {
+        stdio: ["ignore", "ignore", "pipe"],
+        env: transformEnv,
+      });
+      if (isNonEmptyFile(outPath)) return true;
     } catch {
-      // fall through to Python/Pillow
+      safeUnlink(outPath);
+    }
+
+    // Secondary macOS fallback: sips for resize-only (never for --cropOffset)
+    if (!cropRect && resizeMaxEdge > 0) {
+      try {
+        execFileSync("sips", ["-Z", String(resizeMaxEdge), "-s", "format", "png", inputPath, "--out", outPath], {
+          stdio: ["ignore", "ignore", "pipe"],
+        });
+        if (isNonEmptyFile(outPath)) return true;
+      } catch {
+        safeUnlink(outPath);
+      }
     }
   }
 
   // 2. Windows built-in .NET System.Drawing (zero external dependencies for PNG/JPEG/GIF/BMP)
   if (process.platform === "win32") {
-    try {
-      const psScript = [
-        "Add-Type -AssemblyName System.Drawing",
-        "$src = [System.Drawing.Image]::FromFile($env:VISION_T_IN)",
-        "try {",
-        "  $cx = [int]$env:VISION_T_CX; $cy = [int]$env:VISION_T_CY",
-        "  $cw = [int]$env:VISION_T_CW; $ch = [int]$env:VISION_T_CH",
-        "  $maxEdge = [int]$env:VISION_T_MAX_EDGE",
-        "  $sx = 0; $sy = 0; $sw = $src.Width; $sh = $src.Height",
-        "  if ($cw -gt 0 -and $ch -gt 0) { $sx = $cx; $sy = $cy; $sw = $cw; $sh = $ch }",
-        "  $dw = $sw; $dh = $sh",
-        "  if ($maxEdge -gt 0 -and [Math]::Max($sw, $sh) -gt $maxEdge) {",
-        "    $scale = $maxEdge / [double][Math]::Max($sw, $sh)",
-        "    $dw = [Math]::Max(1, [int][Math]::Round($sw * $scale))",
-        "    $dh = [Math]::Max(1, [int][Math]::Round($sh * $scale))",
-        "  }",
-        "  $bmp = New-Object System.Drawing.Bitmap($dw, $dh)",
-        "  try {",
-        "    $g = [System.Drawing.Graphics]::FromImage($bmp)",
-        "    try {",
-        "      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
-        "      $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality",
-        "      $dstRect = New-Object System.Drawing.Rectangle(0, 0, $dw, $dh)",
-        "      $srcRect = New-Object System.Drawing.Rectangle($sx, $sy, $sw, $sh)",
-        "      $g.DrawImage($src, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)",
-        "    } finally { $g.Dispose() }",
-        "    $bmp.Save($env:VISION_T_OUT, [System.Drawing.Imaging.ImageFormat]::Png)",
-        "  } finally { $bmp.Dispose() }",
-        "} finally { $src.Dispose() }",
-      ].join("; ");
-      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
-        stdio: ["ignore", "ignore", "pipe"],
-        env: {
-          ...process.env,
-          VISION_T_IN: inputPath,
-          VISION_T_OUT: outPath,
-          VISION_T_CX: String(cropRect ? cropRect.x : 0),
-          VISION_T_CY: String(cropRect ? cropRect.y : 0),
-          VISION_T_CW: String(cropRect ? cropRect.w : 0),
-          VISION_T_CH: String(cropRect ? cropRect.h : 0),
-          VISION_T_MAX_EDGE: String(resizeMaxEdge || 0),
-        },
-      });
-      return true;
-    } catch {
-      // fall through to Python/uv + Pillow (e.g. for WebP on Windows)
+    const psScript = [
+      "Add-Type -AssemblyName System.Drawing",
+      "$src = [System.Drawing.Image]::FromFile($env:VISION_T_IN)",
+      "try {",
+      "  try {",
+      "    if ($src.PropertyIdList -contains 274) {",
+      "      $o = [BitConverter]::ToUInt16($src.GetPropertyItem(274).Value, 0)",
+      "      switch ($o) {",
+      "        2 { $src.RotateFlip([System.Drawing.RotateFlipType]::RotateNoneFlipX) }",
+      "        3 { $src.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone) }",
+      "        4 { $src.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipX) }",
+      "        5 { $src.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipX) }",
+      "        6 { $src.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone) }",
+      "        7 { $src.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipX) }",
+      "        8 { $src.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone) }",
+      "      }",
+      "    }",
+      "  } catch {}",
+      "  $cx = [int]$env:VISION_T_CX; $cy = [int]$env:VISION_T_CY",
+      "  $cw = [int]$env:VISION_T_CW; $ch = [int]$env:VISION_T_CH",
+      "  $maxEdge = [int]$env:VISION_T_MAX_EDGE",
+      "  $sx = 0; $sy = 0; $sw = $src.Width; $sh = $src.Height",
+      "  if ($cw -gt 0 -and $ch -gt 0) {",
+      "    $sx = [Math]::Max(0, [Math]::Min($cx, $src.Width - 1))",
+      "    $sy = [Math]::Max(0, [Math]::Min($cy, $src.Height - 1))",
+      "    $sw = [Math]::Max(1, [Math]::Min($cw, $src.Width - $sx))",
+      "    $sh = [Math]::Max(1, [Math]::Min($ch, $src.Height - $sy))",
+      "  }",
+      "  $dw = $sw; $dh = $sh",
+      "  if ($maxEdge -gt 0 -and [Math]::Max($sw, $sh) -gt $maxEdge) {",
+      "    $scale = $maxEdge / [double][Math]::Max($sw, $sh)",
+      "    $dw = [Math]::Max(1, [int][Math]::Round($sw * $scale))",
+      "    $dh = [Math]::Max(1, [int][Math]::Round($sh * $scale))",
+      "  }",
+      "  $bmp = New-Object System.Drawing.Bitmap($dw, $dh)",
+      "  try {",
+      "    $g = [System.Drawing.Graphics]::FromImage($bmp)",
+      "    try {",
+      "      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
+      "      $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality",
+      "      $dstRect = New-Object System.Drawing.Rectangle(0, 0, $dw, $dh)",
+      "      $srcRect = New-Object System.Drawing.Rectangle($sx, $sy, $sw, $sh)",
+      "      $g.DrawImage($src, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)",
+      "    } finally { $g.Dispose() }",
+      "    $bmp.Save($env:VISION_T_OUT, [System.Drawing.Imaging.ImageFormat]::Png)",
+      "  } finally { $bmp.Dispose() }",
+      "} finally { $src.Dispose() }",
+    ].join("\n");
+    const encodedPs = Buffer.from(psScript, "utf16le").toString("base64");
+    for (const psCmd of ["powershell.exe", "pwsh"]) {
+      try {
+        execFileSync(psCmd, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedPs], {
+          stdio: ["ignore", "ignore", "pipe"],
+          env: transformEnv,
+        });
+        if (isNonEmptyFile(outPath)) return true;
+      } catch {
+        safeUnlink(outPath);
+      }
     }
   }
 
-  // 3. Cross-platform fallback via python3 or uv + Pillow
+  // 3. Cross-platform fallback via python3 / python / uv + Pillow
   const pyScript = [
     "import sys",
     "from PIL import Image, ImageOps",
     "img = ImageOps.exif_transpose(Image.open(sys.argv[1]))",
     "cx, cy, cw, ch, max_edge = map(int, sys.argv[3:8])",
     "if cw > 0 and ch > 0:",
-    "    img = img.crop((cx, cy, cx + cw, cy + ch))",
+    "    iw, ih = img.size",
+    "    x = max(0, min(cx, iw - 1))",
+    "    y = max(0, min(cy, ih - 1))",
+    "    w = max(1, min(cw, iw - x))",
+    "    h = max(1, min(ch, ih - y))",
+    "    img = img.crop((x, y, x + w, y + h))",
     "if max_edge > 0 and max(img.size) > max_edge:",
     "    img.thumbnail((max_edge, max_edge), Image.LANCZOS)",
     "img.save(sys.argv[2], format='PNG')",
@@ -507,15 +666,36 @@ function runImageTransform(inputPath, outPath, { cropRect, resizeMaxEdge }) {
   ];
   for (const [cmd, prefix] of [
     ["python3", ["-c", pyScript]],
+    ["python", ["-c", pyScript]],
     ["uv", ["run", "--no-project", "--with", "pillow", "python", "-c", pyScript]],
   ]) {
     try {
       execFileSync(cmd, [...prefix, ...pyArgs], { stdio: ["ignore", "ignore", "pipe"] });
-      return true;
+      if (isNonEmptyFile(outPath)) return true;
     } catch {
-      // try next fallback
+      safeUnlink(outPath);
     }
   }
+
+  // 4. Cross-platform fallback via ImageMagick (avoid `convert` on Windows where System32\convert.exe is FAT->NTFS)
+  const imArgs = [`${inputPath}[0]`, "-auto-orient"];
+  if (cropRect) {
+    imArgs.push("-crop", `${cropRect.w}x${cropRect.h}+${cropRect.x}+${cropRect.y}`, "+repage");
+  }
+  if (resizeMaxEdge > 0) {
+    imArgs.push("-resize", `${resizeMaxEdge}x${resizeMaxEdge}>`);
+  }
+  imArgs.push(`png:${outPath}`);
+  const imCmds = process.platform === "win32" ? ["magick"] : ["magick", "convert"];
+  for (const cmd of imCmds) {
+    try {
+      execFileSync(cmd, imArgs, { stdio: ["ignore", "ignore", "pipe"] });
+      if (isNonEmptyFile(outPath)) return true;
+    } catch {
+      safeUnlink(outPath);
+    }
+  }
+
   return false;
 }
 
@@ -706,7 +886,7 @@ async function prepareImage(item, args, tempFiles) {
       if (targetMaxEdge > 0) tags.push(`缩放<= ${targetMaxEdge}px`);
       transformNote = ` -> ${outDims.width}x${outDims.height} (${(outDims.bytes / 1024).toFixed(0)}KB, ${tags.join(", ")})`;
     } else if (cropRect) {
-      throw new Error("执行 --crop 失败：当前环境未找到可用的图像处理工具（macOS sips / Windows System.Drawing / python3+Pillow / uv）");
+      throw new Error("执行 --crop 失败：当前环境未找到可用的图像处理工具（macOS CoreGraphics / Windows System.Drawing / python+Pillow / uv / ImageMagick）");
     }
   }
 
@@ -844,6 +1024,27 @@ function stripImageDetail(messages) {
   });
 }
 
+function extractMaxTokensLimit(message, currentMax) {
+  const patterns = [
+    /(?:at most|maximum(?: allowed)?(?: is| of|:)?|max(?:imum)?(?: value)?(?: is| of|:)?|<=|less than or equal to|limit(?: is| of|:)?)\s*(\d+)/i,
+    /\[\s*\d+\s*,\s*(\d+)\s*\]/,
+    /exceeds?(?: the)?(?: maximum| limit)?[^0-9]{0,20}(\d+)/i,
+  ];
+  for (const pattern of patterns) {
+    const match = String(message || "").match(pattern);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed >= 256 && parsed < currentMax) {
+        return parsed;
+      }
+    }
+  }
+  for (const step of [8192, 4096, 2048]) {
+    if (step < currentMax) return step;
+  }
+  return null;
+}
+
 async function requestSingleModel(basePayload, model, thinkingSetting) {
   let payload = { ...basePayload, model };
   if (shouldAttachEnableThinking(model, thinkingSetting)) {
@@ -853,6 +1054,8 @@ async function requestSingleModel(basePayload, model, thinkingSetting) {
   let droppedThinking = false;
   let droppedDetail = false;
   let droppedTemp = false;
+  let switchedMaxCompletionTokens = false;
+  let maxTokenDowngrades = 0;
 
   for (let attempt = 0; attempt <= config.maxRetries; attempt += 1) {
     try {
@@ -866,6 +1069,24 @@ async function requestSingleModel(basePayload, model, thinkingSetting) {
           delete payload.enable_thinking;
           attempt -= 1;
           continue;
+        }
+        if (!switchedMaxCompletionTokens && "max_tokens" in payload && /max_completion_tokens/i.test(error.message)) {
+          switchedMaxCompletionTokens = true;
+          payload = { ...payload, max_completion_tokens: payload.max_tokens };
+          delete payload.max_tokens;
+          attempt -= 1;
+          continue;
+        }
+        const maxTokensField = "max_completion_tokens" in payload ? "max_completion_tokens" : "max_tokens";
+        if (maxTokenDowngrades < 3 && maxTokensField in payload && /max_tokens|max_completion_tokens|token/i.test(error.message) &&
+            /large|exceed|max|limit|range|less than|at most|<=|invalid/i.test(error.message)) {
+          const nextLimit = extractMaxTokensLimit(error.message, payload[maxTokensField]);
+          if (nextLimit) {
+            maxTokenDowngrades += 1;
+            payload = { ...payload, [maxTokensField]: nextLimit };
+            attempt -= 1;
+            continue;
+          }
         }
         if (!droppedDetail && /detail|image_url/i.test(error.message)) {
           droppedDetail = true;
